@@ -7,7 +7,7 @@ A Bloom filter remembers which keys it has seen in very little memory. It never 
 ## Try it
 
 1. Make a project: `blood new app && cd app`
-2. Add the package: `blood pkg add github:seiflotfy/blood-bloom@v0.1.0 --name bloom`
+2. Add the package: `blood pkg add github:seiflotfy/blood-bloom@v0.1.1 --name bloom`
 3. Replace `main.blood` with this:
 
    ```blood

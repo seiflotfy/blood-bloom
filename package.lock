@@ -2,7 +2,7 @@ Lock {
   deps: [
     LockedDep {
       name: "bitset"
-      url: "https://github.com/seiflotfy/blood-bitset"
+      url: "https://github.com/seiflotfy/blood-bitset.git"
       version: "0.1.0"
       ref: "refs/tags/v0.1.0"
       commit: "bfa1f1d67589048d59cef516b04944197ccac890"

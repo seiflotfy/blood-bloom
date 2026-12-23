@@ -72,6 +72,23 @@ JSON has to be valid UTF-8. Go accepts bad bytes and replaces them.
 
 To use another byte order or base64 alphabet, pass a `bitset.Format` to the functions ending in `_with`. It comes from [blood-bitset](https://github.com/seiflotfy/blood-bitset), which holds the filter's bits.
 
+## Upgrading from v0.1
+
+Only code that handles errors has to change. Every function that fails now fails with `bloom.Error`, so compare its `kind`:
+
+```blood
+if (try seen.merge(other)) is .Err(e) && e.kind == .DifferentM { return "$e" }
+```
+
+| Call | In v0.1 | Now `e.kind` is |
+|---|---|---|
+| `merge` | `.M`, `.K` | `.DifferentM`, `.DifferentK` |
+| `read_from`, `unmarshal_binary` | `.UnexpectedEnd` | `.UnexpectedEnd`, or `.EndOfInput` if the input is empty or stops after exactly 8 bytes |
+| `read_from`, `unmarshal_binary` | `.LengthOutOfRange` | `.LengthOutOfRange` |
+| `unmarshal_json` | `std.json.Bad` | `.MissingBitset`, `.ZeroM` or `.BadJson` |
+
+`std.json.decode` still fails with `std.json.Bad`. Saved filters load as before.
+
 ## Credit and license
 
 The design, the algorithms, the file formats and many of the tests and benchmarks come from bits-and-blooms/bloom, at commit `3649586`. Its murmur3 hash derives from [Sébastien Paolacci's library](https://github.com/spaolacci/murmur3). Neither project has a part in this port, so report problems with it here.

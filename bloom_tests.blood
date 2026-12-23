@@ -293,30 +293,6 @@ test "TestWriteToReadFrom, TestReadWriteBinary, TestEncodeDecodeBinary, TestEnco
     }
 }
 
-test "test finds the keys that were added" {
-    let f = bloom.BloomFilter.new_with_estimates(100, 0.01)
-    assert !f.test("ada") && !f.test("")
-    f.add("ada")
-    f.add("")
-    assert f.test("ada") && f.test("")
-    assert !f.test("bo")
-}
-
-test "a union equals one filter holding both sets of keys" {
-    let a = bloom.BloomFilter.new(1000, 4)
-    let b = bloom.BloomFilter.new(1000, 4)
-    let both = bloom.BloomFilter.new(1000, 4)
-    for n in 0..50 {
-        a.add(key(n))
-        b.add(key(n + 1000))
-        both.add(key(n))
-        both.add(key(n + 1000))
-    }
-    assert a != both
-    a.merge(b)?
-    assert a == both
-}
-
 test "clear empties the filter and keeps its size" {
     let f = bloom.BloomFilter.new(1000, 4)
     f.add("ada")

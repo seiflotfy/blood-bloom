@@ -1,4 +1,4 @@
-bloom.blood, bloom_tests.blood and bloom_bench.blood follow https://github.com/bits-and-blooms/bloom at 3649586.
+bloom.blood, bloom_tests.blood and bloom_bench_tests.blood follow https://github.com/bits-and-blooms/bloom at 3649586.
 
 Copyright (c) 2014 Will Fitzgerald. All rights reserved.
 

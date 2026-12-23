@@ -1,0 +1,347 @@
+// Follows https://github.com/bits-and-blooms/bloom at 3649586, function by function.
+// Copyright (c) 2014 Will Fitzgerald. BSD license, see LICENSE-go-bloom.
+namespace bloom
+
+/// A set of byte strings that answers "maybe present" or "definitely absent".
+///
+/// It never misses a key that was added, but it can report one that wasn't. Keys can't be removed.
+/// The hash is fixed, so someone who picks the keys can force false positives.
+///
+/// Functions have the names and results of Go's `bloom`, in snake case, and set the same bits. `==` is
+/// `Equal` and `.clone()` is `Copy`. A key can be a `str`, so Go's `String` variants aren't needed.
+@derive(Eq)
+pub struct BloomFilter {
+    /// Positions are taken modulo `m`. Usually the length of `set`, but `from_with_m` can make them differ.
+    priv m: u64
+    priv k: u64
+    priv set: bitset.BitSet
+}
+
+/// Which number differs between two filters.
+@derive(Copy, Eq, Show)
+pub enum BloomFilter.Mismatch { M, K }
+
+/// Creates an empty filter of `m` bits that sets up to `k` of them for each key. Zero counts as one for either.
+pub fn BloomFilter.new(m: u64, k: u64) -> BloomFilter {
+    BloomFilter { m: std.num.max(m, 1), k: std.num.max(k, 1), set: bitset.BitSet.new(m) }
+}
+
+/// Creates a filter from the bits of an existing one, 64 to a word.
+pub fn BloomFilter.from(move words: Vec<u64>, k: u64) -> BloomFilter {
+    let m = words.len() * 64
+    BloomFilter.from_with_m(move words, m, k)
+}
+
+/// Creates a filter of `m` bits from the bits of an existing one, 64 to a word. Like Go, this takes `m`
+/// and `k` as they are. With `m` at 0, adding or testing a key traps.
+pub fn BloomFilter.from_with_m(move words: Vec<u64>, m: u64, k: u64) -> BloomFilter {
+    BloomFilter { m, k, set: bitset.BitSet.from(move words) }
+}
+
+/// Creates an empty filter sized to report about `p` of absent keys as present once it holds `n` keys.
+/// More keys than that raise the rate.
+pub fn BloomFilter.new_with_estimates(n: u64, p: f64) -> BloomFilter {
+    let (m, k) = estimate_parameters(n, p)
+    BloomFilter.new(m, k)
+}
+
+/// The `m` and `k` that suit `n` keys and a false positive rate of `p`.
+pub fn estimate_parameters(n: u64, p: f64) -> (u64, u64) {
+    let ln2: f64 = 0.6931471805599453
+    let m = (-1.0 * n.to_f64() * p.ln() / (ln2 * ln2)).ceil().to_u64()
+    (m, (ln2 * m.to_f64() / n.to_f64()).ceil().to_u64())
+}
+
+/// Measures the false positive rate of a filter of `m` bits and `k` positions holding `n` keys, by
+/// filling one and testing 100,000 absent keys. Slow. For checking a choice of `m` and `k`.
+@overflow(wrap)
+pub fn estimate_false_positive_rate(m: u64, k: u64, n: u64) -> f64 {
+    let rounds: u32 = 100_000
+    let f = BloomFilter.new(m, k)
+    let key = std.bytes.Bytes.zeroed(4)
+    for i in 0..n.to_u32() {
+        key.put_u32_be(0, i)
+        f.add(key)
+    }
+    let wrong: u64 = 0
+    for i in 0..rounds {
+        key.put_u32_be(0, i + n.to_u32() + 1)
+        if f.test(key) { wrong += 1 }
+    }
+    wrong.to_f64() / rounds.to_f64()
+}
+
+/// The number of bits, `m`.
+pub fn BloomFilter.cap(f: BloomFilter) -> u64 { f.m }
+
+/// The number of positions each key hashes to.
+pub fn BloomFilter.k(f: BloomFilter) -> u64 { f.k }
+
+/// The bits themselves.
+pub fn BloomFilter.bit_set(f: BloomFilter) -> view bitset.BitSet { f.set }
+
+/// Adds `key`.
+pub fn BloomFilter.add(mut f: BloomFilter, key: [u8]) {
+    let base = base_hashes(key)
+    for i in 0..f.k { f.set.set(location(base, i) % f.m) }
+}
+
+/// Whether `key` may have been added. False means it definitely wasn't.
+pub fn BloomFilter.test(f: BloomFilter, key: [u8]) -> bool {
+    let base = base_hashes(key)
+    for i in 0..f.k {
+        if !f.set.test(location(base, i) % f.m) { return false }
+    }
+    true
+}
+
+/// `test` for a key whose `locations` are already known.
+pub fn BloomFilter.test_locations(f: BloomFilter, locations: [u64]) -> bool {
+    for at in locations {
+        if !f.set.test(at % f.m) { return false }
+    }
+    true
+}
+
+/// Adds `key`, and returns what `test` would have said before.
+pub fn BloomFilter.test_and_add(mut f: BloomFilter, key: [u8]) -> bool {
+    let base = base_hashes(key)
+    let present = true
+    for i in 0..f.k {
+        let at = location(base, i) % f.m
+        if !f.set.test(at) { present = false }
+        f.set.set(at)
+    }
+    present
+}
+
+/// Adds `key` unless `test` already says it is present, and returns what `test` said.
+pub fn BloomFilter.test_or_add(mut f: BloomFilter, key: [u8]) -> bool {
+    let base = base_hashes(key)
+    let present = true
+    for i in 0..f.k {
+        let at = location(base, i) % f.m
+        if !f.set.test(at) {
+            present = false
+            f.set.set(at)
+        }
+    }
+    present
+}
+
+/// Adds every key in `other`. Fails and changes nothing if the filters differ in `m` or `k`.
+pub fn BloomFilter.merge(mut f: BloomFilter, other: BloomFilter) fails { BloomFilter.Mismatch } {
+    if f.m != other.m { fail .M }
+    if f.k != other.k { fail .K }
+    f.set.in_place_union(other.set)
+}
+
+/// Removes every key.
+pub fn BloomFilter.clear_all(mut f: BloomFilter) { f.set.clear_all() }
+
+/// About how many different keys were added, or `std.u32.MAX` if every bit is set or the number is larger.
+pub fn BloomFilter.approximated_size(f: BloomFilter) -> u32 {
+    let ones = f.set.count().to_f64()
+    let m = f.m.to_f64()
+    if ones == 0.0 { return 0 }
+    if ones >= m { return std.u32.MAX }
+    let size = -1.0 * m / f.k.to_f64() * (1.0 - ones / m).ln()
+    if size > std.u32.MAX.to_f64() { std.u32.MAX } else { (size + 0.5).floor().to_u32() }
+}
+
+/// The first `k` positions of `key`, before reducing them to a filter's size. See `test_locations`.
+pub fn locations(key: [u8], k: u64) -> Vec<u64> {
+    let base = base_hashes(key)
+    Vec.from_fn(k) { i => location(base, i) }
+}
+
+/// Adds the filter to the end of `out` in Go's binary format and returns the number of bytes added. The
+/// format is `m`, then `k`, each as 8 bytes, then the bitset.
+pub fn BloomFilter.write_to(f: BloomFilter, mut out: std.bytes.Bytes) -> u64 {
+    f.write_to_with(mut out, bitset.Format {})
+}
+
+/// `write_to` with the bitset in another format. As in Go, `m` and `k` stay big-endian.
+pub fn BloomFilter.write_to_with(f: BloomFilter, mut out: std.bytes.Bytes, format: bitset.Format) -> u64 {
+    out.push_u64_be(f.m)
+    out.push_u64_be(f.k)
+    16 + f.set.write_to_with(mut out, format)
+}
+
+/// Replaces the filter with the one at the front of `input`, moves `input` past it, and returns the
+/// number of bytes read. On failure, leaves the filter unchanged.
+pub fn BloomFilter.read_from(mut f: BloomFilter, mut input: std.bytes.Reader) -> u64 fails { bitset.ReadError } {
+    f.read_from_with(mut input, bitset.Format {})?
+}
+
+/// `read_from` with the bitset in another format.
+pub fn BloomFilter.read_from_with(
+    mut f: BloomFilter,
+    mut input: std.bytes.Reader,
+    format: bitset.Format,
+) -> u64 fails { bitset.ReadError } {
+    if input.remaining() < 16 {
+        let _ = input.skip(input.remaining())
+        fail .UnexpectedEnd
+    }
+    let m = input.u64_be() ?? 0
+    let k = input.u64_be() ?? 0
+    let set = bitset.BitSet.new(0)
+    let read = set.read_from_with(mut input, format)?
+    f = BloomFilter { m, k, set }
+    16 + read
+}
+
+/// The filter in Go's binary format, which `GobEncode` also returns. See `write_to`.
+pub fn BloomFilter.marshal_binary(f: BloomFilter) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let _ = f.write_to(mut out)
+    out.into_vec()
+}
+
+/// Replaces the filter with the one at the front of `bytes`. Ignores anything after it. See `read_from`.
+pub fn BloomFilter.unmarshal_binary(mut f: BloomFilter, bytes: [u8]) fails { bitset.ReadError } {
+    let input = std.bytes.Reader.new(bytes)
+    let _ = f.read_from(mut input)?
+}
+
+/// The filter as Go writes it in JSON: `{"m":1000,"k":4,"b":"..."}`. `std.json.encode` gives the same text.
+pub fn BloomFilter.marshal_json(f: BloomFilter) -> str { f.marshal_json_with(bitset.Format {}) }
+
+/// `marshal_json` with the bitset in another format.
+pub fn BloomFilter.marshal_json_with(f: BloomFilter, format: bitset.Format) -> str {
+    "{\"m\":${f.m},\"k\":${f.k},\"b\":${f.set.marshal_json_with(format)}}"
+}
+
+/// Replaces the filter with the one in `text`. Fails and changes nothing if `b` is missing or `m` is 0.
+pub fn BloomFilter.unmarshal_json(mut f: BloomFilter, text: [u8]) fails { std.json.Bad } {
+    f.unmarshal_json_with(text, bitset.Format {})?
+}
+
+/// `unmarshal_json` with the bitset in another format.
+pub fn BloomFilter.unmarshal_json_with(mut f: BloomFilter, text: [u8], format: bitset.Format) fails { std.json.Bad } {
+    let at: u64 = 0
+    let read = read_filter_json(text, mut at, 0, format)?
+    at = std.json.skip_ws(text, at)
+    if at < text.len() { fail std.json.Bad { at, expected: "end of input", found: .Other } }
+    f = read
+}
+
+impl std.Json for BloomFilter {
+    fn to_json(f: BloomFilter, mut out: [u8], mut at: u64) { std.json.put(mut out, mut at, f.marshal_json()) }
+    fn from_json(bytes: [u8], mut at: u64) -> BloomFilter fails { std.json.Bad } {
+        read_filter_json(bytes, mut at, 0, bitset.Format {})?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BloomFilter fails { std.json.Bad } {
+        read_filter_json(bytes, mut at, depth, bitset.Format {})?
+    }
+    fn absent() -> BloomFilter fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "Bloom filter", found: .Missing }
+    }
+}
+
+/// Reads the filter at `at`, a JSON object, and moves `at` past it.
+priv fn read_filter_json(bytes: [u8], mut at: u64, depth: u64, format: bitset.Format) -> BloomFilter fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    std.json.skip_value_at(bytes, mut at, depth)?
+    let object = std.json.Cursor.new(bytes[start..at])
+    let set = bitset.BitSet.new(0)
+    try {
+        let m = object.opt_u64("m")? ?? 0
+        let k = object.opt_u64("k")? ?? 0
+        let .Some(bits) = object.opt_field("b")? else {
+            fail std.json.Bad { at: 0, field: .Some("b"), expected: "bitset", found: .Missing }
+        }
+        if m == 0 { fail std.json.Bad { at: 0, field: .Some("m"), expected: "at least 1", found: .Number } }
+        set.unmarshal_json_with(bits.raw()?, format)?
+        BloomFilter { m, k, set }
+    } catch {
+        std.json.Bad { at: inner, field, expected, found } => {
+            fail std.json.Bad { at: start + inner, field, expected, found }
+        }
+    }
+}
+
+/// Position `i` of a key, before reducing it to the filter's length.
+@inline
+@overflow(wrap)
+priv fn location(base: [u64; 4], i: u64) -> u64 {
+    base[i % 2] + i * base[2 + (i + i % 2) % 4 / 2]
+}
+
+const C1: u64 = 0x87c3_7b91_1142_53d5
+const C2: u64 = 0x4cf5_ad43_2745_937f
+
+/// The two halves of a 128-bit murmur3 hash.
+@derive(Copy)
+priv struct Murmur { a: u64, b: u64 }
+
+/// The murmur3 hash of `key`, then of `key` with a 1 byte appended.
+priv fn base_hashes(key: [u8]) -> [u64; 4] {
+    let state = Murmur { a: 0, b: 0 }
+    let at: u64 = 0
+    while key.len() - at >= 16 {
+        state = mix_block(state, std.bytes.load_u64_le(key, at), std.bytes.load_u64_le(key, at + 8))
+        at += 16
+    }
+
+    // The last 0 to 15 bytes, padded with zeros to two words.
+    let rest = key.len() - at
+    let low: u64 = 0
+    let high: u64 = 0
+    if rest >= 8 {
+        low = std.bytes.load_u64_le(key, at)
+        for i in 8..rest { high |= key[at + i].to_u64() << (8 * (i - 8)) }
+    } else {
+        for i in 0..rest { low |= key[at + i].to_u64() << (8 * i) }
+    }
+    let first = finish(state, low, high, key.len())
+
+    if rest >= 8 { high |= 1u64 << (8 * (rest - 8)) } else { low |= 1u64 << (8 * rest) }
+    let second = if rest == 15 {
+        // The extra byte completes a block.
+        finish(mix_block(state, low, high), 0, 0, key.len() + 1)
+    } else {
+        finish(state, low, high, key.len() + 1)
+    }
+    [first.a, first.b, second.a, second.b]
+}
+
+@inline
+@overflow(wrap)
+priv fn mix_low(k: u64) -> u64 { (k * C1).rotate_left(31) * C2 }
+
+@inline
+@overflow(wrap)
+priv fn mix_high(k: u64) -> u64 { (k * C2).rotate_left(33) * C1 }
+
+@inline
+@overflow(wrap)
+priv fn mix_block(s: Murmur, low: u64, high: u64) -> Murmur {
+    let a = ((s.a ^ mix_low(low)).rotate_left(27) + s.b) * 5 + 0x52dc_e729
+    let b = ((s.b ^ mix_high(high)).rotate_left(31) + a) * 5 + 0x3849_5ab5
+    Murmur { a, b }
+}
+
+/// Hashes the last partial block, `low` and `high`, and the length into `s`.
+@inline
+@overflow(wrap)
+priv fn finish(s: Murmur, low: u64, high: u64, len: u64) -> Murmur {
+    let a = s.a ^ mix_low(low) ^ len
+    let b = s.b ^ mix_high(high) ^ len
+    a += b
+    b += a
+    a = avalanche(a)
+    b = avalanche(b)
+    a += b
+    b += a
+    Murmur { a, b }
+}
+
+@inline
+@overflow(wrap)
+priv fn avalanche(k: u64) -> u64 {
+    let x = (k ^ (k >> 33)) * 0xff51_afd7_ed55_8ccd
+    x = (x ^ (x >> 33)) * 0xc4ce_b9fe_1a85_ec53
+    x ^ (x >> 33)
+}

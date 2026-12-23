@@ -1,0 +1,121 @@
+// Partly ported from https://github.com/bits-and-blooms/bloom at 3649586.
+// Copyright (c) 2014 Will Fitzgerald. BSD license, see LICENSE-go-bloom.
+//
+// Go sizes the filters in its two add benchmarks for as many keys as the benchmark runs. Ours hold
+// `GO_ITEMS`, and start over with the first key after that.
+namespace bloom.bloom_bench
+
+const ITEMS: u64 = 100_000
+const KEYS: u64 = 4096
+const KEY_LEN: u64 = 16
+const GO_ITEMS: u64 = 1_000_000
+
+/// `KEYS` keys of `KEY_LEN` bytes, back to back. Different values of `tag` share no keys.
+priv fn keys(tag: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for n in 0..KEYS {
+        out.push_u64_le(n)
+        out.push_u64_le(tag)
+    }
+    out
+}
+
+/// A filter at 1% false positives, filled to capacity with the keys from `tag` 0 upwards.
+priv fn filled() -> bloom.BloomFilter {
+    let f = bloom.BloomFilter.new_with_estimates(ITEMS, 0.01)
+    let key = std.bytes.Bytes.new()
+    for n in 0..ITEMS {
+        key.clear()
+        key.push_u64_le(n % KEYS)
+        key.push_u64_le(n / KEYS)
+        f.add(key)
+    }
+    f
+}
+
+priv fn lookups(mut b: std.perf.Bencher, tag: u64) -> u64 {
+    let f = filled()
+    let bytes = keys(tag)
+    let all = bytes.view_of()
+    let at: u64 = 0
+    let hits: u64 = 0
+    while b.step() {
+        if f.test(all[at..at + KEY_LEN]) { hits += 1 }
+        at = (at + KEY_LEN) % (KEYS * KEY_LEN)
+    }
+    hits
+}
+
+/// One `add` of a 16-byte key.
+pub fn bench_add(mut b: std.perf.Bencher) -> u64 {
+    let f = bloom.BloomFilter.new_with_estimates(ITEMS, 0.01)
+    let bytes = keys(0)
+    let all = bytes.view_of()
+    let at: u64 = 0
+    while b.step() {
+        f.add(all[at..at + KEY_LEN])
+        at = (at + KEY_LEN) % (KEYS * KEY_LEN)
+    }
+    f.bit_set().count()
+}
+
+/// One `test` of a 16-byte key that is present, which reads every bit.
+pub fn bench_test_present(mut b: std.perf.Bencher) -> u64 { lookups(mut b, 0) }
+
+/// One `test` of a 16-byte key that is absent, which stops at the first clear bit.
+pub fn bench_test_absent(mut b: std.perf.Bencher) -> u64 { lookups(mut b, 1_000_000) }
+
+/// `merge` for two filters of 100,000 keys.
+pub fn bench_merge(mut b: std.perf.Bencher) -> u64 {
+    let f = bloom.BloomFilter.new_with_estimates(ITEMS, 0.01)
+    let other = filled()
+    while b.step() { try { f.merge(other)? } catch { bloom.BloomFilter.Mismatch.M | bloom.BloomFilter.Mismatch.K => { break } } }
+    f.cap()
+}
+
+/// Writes `n` into the first four bytes, big-endian.
+@inline
+priv fn number(mut key: [u8], n: u64) {
+    for i in 0..4 { key[i] = (n >> (24 - 8 * i)).to_u8() }
+}
+
+/// BenchmarkSeparateTestAndAdd: `test` then `add` of a 100-byte key.
+pub fn bench_test_then_add(mut b: std.perf.Bencher) -> u64 {
+    let f = bloom.BloomFilter.new_with_estimates(GO_ITEMS, 0.0001)
+    let key: [u8; 100] = [0; 100]
+    let n: u64 = 0
+    let found: u64 = 0
+    while b.step() {
+        number(mut key, n)
+        if f.test(key) { found += 1 }
+        f.add(key)
+        n = (n + 1) % GO_ITEMS
+    }
+    found
+}
+
+/// BenchmarkCombinedTestAndAdd: one `test_and_add` of a 100-byte key.
+pub fn bench_test_and_add(mut b: std.perf.Bencher) -> u64 {
+    let f = bloom.BloomFilter.new_with_estimates(GO_ITEMS, 0.0001)
+    let key: [u8; 100] = [0; 100]
+    let n: u64 = 0
+    let found: u64 = 0
+    while b.step() {
+        number(mut key, n)
+        if f.test_and_add(key) { found += 1 }
+        n = (n + 1) % GO_ITEMS
+    }
+    found
+}
+
+/// BenchmarkEstimated: measures the false positive rate at 100,000 keys, for four target rates.
+pub fn bench_estimated(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    while b.step() {
+        for rate in [0.1f64, 0.01, 0.001, 0.0001] {
+            let (m, k) = bloom.estimate_parameters(100_000, rate)
+            if bloom.estimate_false_positive_rate(m, k, 100_000) < rate { acc += 1 }
+        }
+    }
+    acc
+}

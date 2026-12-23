@@ -1,0 +1,339 @@
+// Mostly ported from https://github.com/bits-and-blooms/bloom at 3649586.
+// Copyright (c) 2014 Will Fitzgerald. BSD license, see LICENSE-go-bloom.
+//
+// Tests that come from Go name the Go tests they cover. Values said to be "as in Go" are the Go library's
+// own output.
+namespace bloom.bloom_tests
+
+priv fn key(n: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(n.to_u32())
+    out
+}
+
+/// The words of `b`, to build another filter from.
+priv fn copied(b: bitset.BitSet) -> Vec<u64> {
+    let words = b.words()
+    Vec.from_fn(words.len()) { i => words[i] }
+}
+
+test "each key sets the same bits as in Go" {
+    let lengths: [u64; 12] = [0, 1, 7, 8, 9, 14, 15, 16, 17, 31, 32, 100]
+    let want: [u64; 48] = [
+        0, 127989, 262234, 524468,
+        78990, 92548, 301510, 568740,
+        46662, 72739, 360636, 818920,
+        478719, 482758, 605131, 634271,
+        78429, 278608, 311702, 373673,
+        303085, 329312, 774557, 853234,
+        166164, 198113, 418779, 888611,
+        187039, 794087, 801751, 904614,
+        11090, 504936, 688824, 950686,
+        98386, 342028, 384946, 865087,
+        106246, 321021, 439773, 741718,
+        282253, 408874, 537828, 736484,
+    ]
+    for row in 0..12 {
+        let k = std.bytes.Bytes.new()
+        for i in 0..lengths[row] { k.push_byte(i.to_u8()) }
+        let f = bloom.BloomFilter.new(1_000_003, 4)
+        f.add(k)
+        let set = f.bit_set()
+        assert set.count() == 4
+        for i in 0..4 { assert set.test(want[row * 4 + i]) }
+    }
+}
+
+/// Mixes the first six positions of `key` into `sum`. They depend on all four of its hashes.
+@overflow(wrap)
+priv fn mix_locations(sum: u64, key: [u8]) -> u64 {
+    let mixed = sum
+    for at in bloom.locations(key, 6) { mixed = (mixed.rotate_left(5) ^ at) * 0x9e37_79b9_7f4a_7c15 }
+    mixed
+}
+
+// The sums come from the murmur3 library that Go's own test compares against, on the same keys.
+test "TestHashBasic, TestHashRandom: every key length up to 1000" {
+    let bytes: [u8; 1000] = [0; 1000]
+    for i in 0..1000 { bytes[i] = (i % 256).to_u8() }
+    let sum: u64 = 0
+    for len in 0..=1000 { sum = mix_locations(sum, bytes[0..len]) }
+    assert sum == 0xb615_1c69_e3f2_6fae
+
+    sum = 0
+    let state: u64 = 88_172_645_463_325_252
+    for len in 0..=1000 {
+        for _ in 0..9 {
+            for i in 0..len {
+                state ^= state << 13
+                state ^= state >> 7
+                state ^= state << 17
+                bytes[i] = (state % 256).to_u8()
+            }
+            sum = mix_locations(sum, bytes[0..len])
+        }
+    }
+    assert sum == 0x9520_6239_6157_8d56
+}
+
+test "TestLocation: positions are spread evenly" {
+    let counts: [u64; 8] = [0; 8]
+    let key: [u8; 4] = [0; 4]
+    for n in 0..100_000 {
+        for i in 0..4 { key[i] = ((n >> (8 * i)) % 256).to_u8() }
+        for at in bloom.locations(key, 3) { counts[at % 8] += 1 }
+    }
+    let expected: f64 = 37_500.0
+    let chi_square: f64 = 0.0
+    for count in counts {
+        let off = count.to_f64() - expected
+        chi_square += off * off / expected
+    }
+    // The 0.005 significance level for seven degrees of freedom.
+    assert chi_square < 20.278
+}
+
+test "estimate_parameters picks the same size as in Go" {
+    for (items, rate, bits, hashes) in [
+        (1u64, 0.5f64, 2u64, 2u64),
+        (1, 0.001, 15, 11),
+        (10, 0.1, 48, 4),
+        (1000, 0.01, 9586, 7),
+        (1000, 0.001, 14378, 10),
+        (100_000, 0.5, 144_270, 2),
+        (100_000, 0.0001, 1_917_012, 14),
+    ] {
+        assert bloom.estimate_parameters(items, rate) == (bits, hashes)
+    }
+}
+
+test "TestBasic, TestBasicUint32" {
+    let f = bloom.BloomFilter.new(1000, 4)
+    f.add("Bess")
+    assert !f.test_and_add("Emma")
+    assert f.test("Bess") && f.test("Emma") && !f.test("Jane")
+
+    let g = bloom.BloomFilter.new(1000, 4)
+    g.add(key(100))
+    assert !g.test_and_add(key(102)) && !g.test_or_add(key(104))
+    assert g.test_and_add(key(102)) && g.test_or_add(key(104))
+    assert g.test(key(100)) && g.test(key(102)) && g.test(key(104))
+    assert !g.test(key(101))
+}
+
+test "TestNewWithLowNumbers, TestCap, TestK" {
+    let low = bloom.BloomFilter.new(0, 0)
+    assert low.cap() == 1 && low.k() == 1
+    let f = bloom.BloomFilter.new(1000, 4)
+    assert f.cap() == 1000 && f.k() == 4
+}
+
+test "TestString" {
+    let f = bloom.BloomFilter.new_with_estimates(1000, 0.001)
+    f.add("Love")
+    assert !f.test_and_add("in") && !f.test_or_add("blooms")
+    assert f.test("Love") && f.test("in") && f.test("blooms")
+    assert !f.test("is")
+}
+
+test "TestEstimated1000_0001 to TestEstimated100000_01: the false positive rate stays under 1.5 times the target" {
+    for items in [1000u64, 10_000, 100_000] {
+        for rate in [0.0001f64, 0.001, 0.01] {
+            let (m, k) = bloom.estimate_parameters(items, rate)
+            assert bloom.estimate_false_positive_rate(m, k, items) <= 1.5 * rate
+        }
+    }
+}
+
+test "TestDocumentation" {
+    let f = bloom.BloomFilter.new_with_estimates(10_000, 0.01)
+    let rate = bloom.estimate_false_positive_rate(f.cap(), f.k(), 10_000)
+    assert rate >= 0.009 && rate <= 0.011
+}
+
+test "TestFPP" {
+    let f = bloom.BloomFilter.new_with_estimates(1000, 0.001)
+    for n in 0..1000 { f.add(key(n)) }
+    let wrong: u64 = 0
+    for n in 1000..2000 { if f.test(key(n)) { wrong += 1 } }
+    assert wrong <= 1
+}
+
+test "TestEqual" {
+    let f = bloom.BloomFilter.new(1000, 4)
+    let with_key = bloom.BloomFilter.new(1000, 4)
+    with_key.add("Bess")
+    assert f == f.clone()
+    assert f != with_key
+    assert f != bloom.BloomFilter.new(1000, 20)
+    assert f != bloom.BloomFilter.new(10, 4)
+}
+
+test "TestMerge" {
+    let f = bloom.BloomFilter.new(1000, 4)
+    f.add("f")
+    let g = bloom.BloomFilter.new(1000, 4)
+    g.add("g")
+    let other_bits = bloom.BloomFilter.new(999, 4)
+    other_bits.add("h")
+    let other_hashes = bloom.BloomFilter.new(1000, 5)
+    other_hashes.add("j")
+
+    f.merge(g)?
+    let merged = f.clone()
+    assert (try f.merge(other_bits)) is .Err(.M)
+    assert (try f.merge(other_hashes)) is .Err(.K)
+    assert f == merged
+    assert f.test("f") && f.test("g") && !f.test("h") && !f.test("j")
+}
+
+test "TestCopy" {
+    let f = bloom.BloomFilter.new(1000, 4)
+    f.add("f")
+    let g = f.clone()
+    g.add("g")
+    assert g.test("f") && g.test("g")
+    assert f.test("f") && !f.test("g")
+}
+
+test "TestApproximatedSize, TestApproximatedSizeSaturated, TestApproximatedSizeEmptyZeroCapacity" {
+    let f = bloom.BloomFilter.new_with_estimates(1000, 0.001)
+    for word in ["Love", "is", "in", "bloom"] { f.add(word) }
+    assert f.approximated_size() == 4
+
+    let full = bitset.BitSet.new(10_000).complement()
+    assert bloom.BloomFilter.from_with_m(copied(full), 10_000, 4).approximated_size() == std.u32.MAX
+    full.clear(5)
+    assert bloom.BloomFilter.from_with_m(copied(full), 10_000, 4).approximated_size() == 23_026
+
+    assert bloom.BloomFilter.from_with_m([], 0, 4).approximated_size() == 0
+    assert bloom.BloomFilter.from_with_m([], 0, 0).approximated_size() == 0
+    assert bloom.BloomFilter.from_with_m([0], 64, 0).approximated_size() == 0
+}
+
+test "TestApproximatedSizeOverflow" {
+    let m: u64 = 1 << 28
+    let bits = bitset.BitSet.new(m).complement()
+    bits.clear(0)
+    assert bloom.BloomFilter.from_with_m(copied(bits), m, 1).approximated_size() == std.u32.MAX
+}
+
+test "TestFrom" {
+    let f = bloom.BloomFilter.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 5)
+    assert f.k() == 5 && f.cap() == 640 && !f.test("test")
+    f.add("test")
+    assert f.test("test")
+    assert bloom.BloomFilter.from(copied(f.bit_set()), 5).test("test")
+}
+
+test "TestTestLocations" {
+    let f = bloom.BloomFilter.new_with_estimates(1000, 0.001)
+    f.add("Love")
+    assert !f.test_locations(bloom.locations("in", f.k()))
+    f.add("in")
+    assert f.test_locations(bloom.locations("Love", f.k())) && f.test_locations(bloom.locations("in", f.k()))
+    assert !f.test_locations(bloom.locations("is", f.k())) && !f.test_locations(bloom.locations("bloom", f.k()))
+}
+
+test "EstimateFalsePositiveRate gives the same rates as in Go" {
+    assert bloom.estimate_false_positive_rate(1000, 4, 100) == 0.01042
+    assert bloom.estimate_false_positive_rate(2000, 5, 100) == 0.00053
+}
+
+test "TestMarshalUnmarshalJSON, TestMarshalUnmarshalJSONValue, TestUnmarshalJSONThenAdd: the text is Go's" {
+    let f = bloom.BloomFilter.new(100, 3)
+    f.add("ada")
+    let text = "{\"m\":100,\"k\":3,\"b\":\"AAAAAAAAAGQAABAAAAABAAAAAAAABAAA\"}"
+    assert f.marshal_json() == text && std.json.encode(f) == text
+    let g = std.json.decode<bloom.BloomFilter>(text)?
+    assert g == f
+    g.add("x")
+    assert g.test("ada") && g.test("x")
+}
+
+test "TestUnmarshalInvalidJSON, TestUnmarshalJSONNullBitset, TestUnmarshalJSONZeroM" {
+    let f = bloom.BloomFilter.new(1000, 4)
+    f.add("keep")
+    let before = f.clone()
+    for text in [
+        "{invalid}",
+        "{\"m\":1000,\"k\":7,\"b\":null}",
+        "{\"m\":500,\"k\":3}",
+        "{\"m\":0,\"k\":2,\"b\":\"AAAAAAAAAEAAAAAAAAAAAA==\"}",
+        "{\"m\":64,\"k\":2,\"b\":\"AAAAAAAAAEAAAAAAAAAAAA==\"} x",
+    ] {
+        assert (try f.unmarshal_json(text)) is .Err
+        assert f == before
+    }
+    f.unmarshal_json("{\"m\":64,\"k\":2,\"b\":\"AAAAAAAAAEAAAAAAAAAAAA==\"}")?
+    assert f == bloom.BloomFilter.new(64, 2)
+}
+
+test "TestWriteToReadFrom, TestReadWriteBinary, TestEncodeDecodeBinary, TestEncodeDecodeGob: the bytes are Go's" {
+    let f = bloom.BloomFilter.new(100, 3)
+    f.add("ada")
+    let want: [u8; 40] = [
+        0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0,
+        0, 0, 0, 100, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 4, 0, 0,
+    ]
+    let out = std.bytes.Bytes.new()
+    assert f.write_to(mut out) == 40
+    assert std.bytes.eq(out, want) && std.bytes.eq(f.marshal_binary(), want)
+
+    out.push_str("rest")
+    let input = std.bytes.Reader.new(out)
+    let g = bloom.BloomFilter.new(1000, 1)
+    assert g.read_from(mut input)? == 40
+    assert g == f && input.remaining() == 4
+
+    for len in [0u64, 15, 16, 23, 24, 39] {
+        let h = bloom.BloomFilter.new(1000, 1)
+        assert (try h.unmarshal_binary(want[0..len])) is .Err(.UnexpectedEnd)
+        assert h == bloom.BloomFilter.new(1000, 1)
+    }
+}
+
+test "test finds the keys that were added" {
+    let f = bloom.BloomFilter.new_with_estimates(100, 0.01)
+    assert !f.test("ada") && !f.test("")
+    f.add("ada")
+    f.add("")
+    assert f.test("ada") && f.test("")
+    assert !f.test("bo")
+}
+
+test "a union equals one filter holding both sets of keys" {
+    let a = bloom.BloomFilter.new(1000, 4)
+    let b = bloom.BloomFilter.new(1000, 4)
+    let both = bloom.BloomFilter.new(1000, 4)
+    for n in 0..50 {
+        a.add(key(n))
+        b.add(key(n + 1000))
+        both.add(key(n))
+        both.add(key(n + 1000))
+    }
+    assert a != both
+    a.merge(b)?
+    assert a == both
+}
+
+test "clear empties the filter and keeps its size" {
+    let f = bloom.BloomFilter.new(1000, 4)
+    f.add("ada")
+    f.clear_all()
+    assert !f.test("ada")
+    assert f == bloom.BloomFilter.new(1000, 4)
+}
+
+test "added keys are always found" (seed: u64, mut random: std.Tape) {
+    let f = bloom.BloomFilter.new(random.uint_span(1, 300), random.uint_span(1, 12))
+    let bits = f.cap()
+    let keys = random.vec(20) { mut t => t.bytes(40) }
+    for k in keys {
+        let before = f.test(k)
+        assert f.test_and_add(k) == before
+        assert f.test(k)
+    }
+    for k in keys { assert f.test(k) }
+    assert f.cap() == bits
+}

@@ -3,10 +3,10 @@ Lock {
     LockedDep {
       name: "bitset"
       url: "https://github.com/seiflotfy/blood-bitset.git"
-      version: "0.1.0"
-      ref: "refs/tags/v0.1.0"
-      commit: "bfa1f1d67589048d59cef516b04944197ccac890"
-      hash: "blake3:e91e35074f8b3676f54b9e71b264ae157b6c757ef9d69b54145954eb9b573e72"
+      version: "0.1.1"
+      ref: "refs/tags/v0.1.1"
+      commit: "f81a0f023103f96a69d1bcf2c5de9972dc101d15"
+      hash: "blake3:c610eda547765cdff77487633802ef68ca83e6429682f5b2e523a612296d820b"
     }
   ]
 }

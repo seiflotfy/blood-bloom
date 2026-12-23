@@ -11,6 +11,10 @@ priv fn key(n: u64) -> std.bytes.Bytes {
     out
 }
 
+priv fn error(kind: bloom.Error.Kind, message: str) -> Option<bloom.Error> {
+    .Some(bloom.Error { kind, message: message.clone() })
+}
+
 /// The words of `b`, to build another filter from.
 priv fn copied(b: bitset.BitSet) -> Vec<u64> {
     let words = b.words()
@@ -181,8 +185,8 @@ test "TestMerge" {
 
     f.merge(g)?
     let merged = f.clone()
-    assert (try f.merge(other_bits)) is .Err(.M)
-    assert (try f.merge(other_hashes)) is .Err(.K)
+    assert (try f.merge(other_bits)).err() == error(.DifferentM, "m's don't match: 1000 != 999")
+    assert (try f.merge(other_hashes)).err() == error(.DifferentK, "k's don't match: 4 != 5")
     assert f == merged
     assert f.test("f") && f.test("g") && !f.test("h") && !f.test("j")
 }
@@ -255,18 +259,38 @@ test "TestUnmarshalInvalidJSON, TestUnmarshalJSONNullBitset, TestUnmarshalJSONZe
     let f = bloom.BloomFilter.new(1000, 4)
     f.add("keep")
     let before = f.clone()
-    for text in [
-        "{invalid}",
-        "{\"m\":1000,\"k\":7,\"b\":null}",
-        "{\"m\":500,\"k\":3}",
-        "{\"m\":0,\"k\":2,\"b\":\"AAAAAAAAAEAAAAAAAAAAAA==\"}",
-        "{\"m\":64,\"k\":2,\"b\":\"AAAAAAAAAEAAAAAAAAAAAA==\"} x",
-    ] {
-        assert (try f.unmarshal_json(text)) is .Err
+    let bits = "\"AAAAAAAAAEAAAAAAAAAAAA==\""
+    assert (try f.unmarshal_json("  {\"m\": 64, \"b\": 7 }")) is .Err(e) && "$e".ends_with(" at byte 17")
+    for text in ["{invalid}", "{\"m\":64,\"k\":2,\"b\":$bits} x", "{\"m\":\"64\",\"b\":$bits}", "{\"m\":64,\"b\":7}"] {
+        assert (try f.unmarshal_json(text)) is .Err(e) && e.kind == .BadJson
+        assert f == before
+    }
+    for text in ["{\"m\":1000,\"k\":7,\"b\":null}", "{\"m\":500,\"k\":3}", "{\"m\":64,\"b\":$bits,\"b\":null}"] {
+        assert (try f.unmarshal_json(text)).err() == error(.MissingBitset, "BloomFilter JSON missing bitset")
+        assert (try std.json.decode<bloom.BloomFilter>(text)).is_err()
+        assert f == before
+    }
+    for text in ["{\"m\":0,\"k\":2,\"b\":$bits}", "{\"k\":2,\"b\":$bits}", "{\"m\":64,\"M\":0,\"b\":$bits}"] {
+        assert (try f.unmarshal_json(text)).err() == error(.ZeroM, "BloomFilter JSON m must be at least 1")
         assert f == before
     }
     f.unmarshal_json("{\"m\":64,\"k\":2,\"b\":\"AAAAAAAAAEAAAAAAAAAAAA==\"}")?
     assert f == bloom.BloomFilter.new(64, 2)
+}
+
+test "JSON fields can be in either case, and the last of several counts, as in Go" {
+    let bits = "\"AAAAAAAAAEAAAAAAAAAAAA==\""
+    for text in [
+        "{\"M\":64,\"K\":2,\"B\":$bits}",
+        "{\"m\":7,\"k\":9,\"b\":\"AAAAAAAAAAEAAAAAAAAAAQ==\",\"M\":64,\"K\":2,\"B\":$bits}",
+        "{\"m\":64,\"m\":null,\"k\":2,\"k\":null,\"b\":null,\"b\":$bits}",
+        "{\"\\u006d\":64,\"\\u212a\":2,\"b\":$bits,\"mm\":[1,{\"m\":3}]}",
+    ] {
+        let f = bloom.BloomFilter.new(1000, 4)
+        f.unmarshal_json(text)?
+        assert f == bloom.BloomFilter.new(64, 2)
+        assert std.json.decode<bloom.BloomFilter>(text)? == f
+    }
 }
 
 test "TestWriteToReadFrom, TestReadWriteBinary, TestEncodeDecodeBinary, TestEncodeDecodeGob: the bytes are Go's" {
@@ -286,11 +310,18 @@ test "TestWriteToReadFrom, TestReadWriteBinary, TestEncodeDecodeBinary, TestEnco
     assert g.read_from(mut input)? == 40
     assert g == f && input.remaining() == 4
 
-    for len in [0u64, 15, 16, 23, 24, 39] {
+    for len in [0u64, 1, 8, 15, 16, 23, 24, 39] {
         let h = bloom.BloomFilter.new(1000, 1)
-        assert (try h.unmarshal_binary(want[0..len])) is .Err(.UnexpectedEnd)
+        let failed = (try h.unmarshal_binary(want[0..len])).err()
+        // Go names an input that ends where `m` or `k` should start differently.
+        assert failed == (if len == 0 || len == 8 { error(.EndOfInput, "EOF") } else { error(.UnexpectedEnd, "unexpected EOF") })
         assert h == bloom.BloomFilter.new(1000, 1)
     }
+    let huge = std.bytes.Bytes.new()
+    huge.push_bytes(want[0..16])
+    huge.push_u64_be(std.u64.MAX)
+    assert (try g.unmarshal_binary(huge)).err() == error(.LengthOutOfRange, "unmarshalling error: length out of range")
+    assert g == f
 }
 
 test "clear empties the filter and keeps its size" {

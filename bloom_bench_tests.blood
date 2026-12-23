@@ -69,7 +69,7 @@ pub fn bench_test_absent(mut b: std.perf.Bencher) -> u64 { lookups(mut b, 1_000_
 pub fn bench_merge(mut b: std.perf.Bencher) -> u64 {
     let f = bloom.BloomFilter.new_with_estimates(ITEMS, 0.01)
     let other = filled()
-    while b.step() { try { f.merge(other)? } catch { bloom.BloomFilter.Mismatch.M | bloom.BloomFilter.Mismatch.K => { break } } }
+    while b.step() { if (try f.merge(other)).is_err() { break } }
     f.cap()
 }
 

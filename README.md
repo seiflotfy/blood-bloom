@@ -7,7 +7,7 @@ A Bloom filter remembers which keys it has seen in very little memory. It never 
 ## Try it
 
 1. Make a project: `blood new app && cd app`
-2. Add the package: `blood pkg add github:seiflotfy/blood-bloom@v0.1.1 --name bloom`
+2. Add the package: `blood pkg add github:seiflotfy/blood-bloom@v0.2.0 --name bloom`
 3. Replace `main.blood` with this:
 
    ```blood
@@ -66,6 +66,9 @@ Write these differently:
 - `add` and `test` take a `str` or bytes, so there is no `AddString` or `TestString`.
 - `marshal_binary` replaces `GobEncode`, which returns the same bytes.
 - Reading and writing use bytes in memory, not streams.
+- To tell errors apart, compare `e.kind` with a variant such as `.DifferentM`. `"$e"` is Go's message, word for word, except for `.BadJson`, where it is Blood's own.
+
+JSON has to be valid UTF-8. Go accepts bad bytes and replaces them.
 
 To use another byte order or base64 alphabet, pass a `bitset.Format` to the functions ending in `_with`. It comes from [blood-bitset](https://github.com/seiflotfy/blood-bitset), which holds the filter's bits.
 
